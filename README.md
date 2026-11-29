@@ -13,6 +13,7 @@ Hard trick combos to try:
 
    Completitions: Myself(codeywaffle), "HandsomeBoyOcean”
 ## Version Notes:
+   3D 1.4: added low quality mode support
    3D 1.3/1.3x: brought the trees back and fixed nitro positions. Added optional tutorial, and better computer experience.
    
    3D 1.2: Languages, refined first person view, refined interface, and much more! (removed 2D)
