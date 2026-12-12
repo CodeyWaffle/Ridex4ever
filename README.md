@@ -13,6 +13,7 @@ Hard trick combos to try:
 
    Completitions: Myself(codeywaffle), "HandsomeBoyOcean”
 ## Version Notes:
+   3D 1.6d: fix black rectangle over front lean button covering finger indicator
    3D 1.6c: new splash screen and splash mud around screen edge in menu style and purple splash line fix
    3D 1.6b: better phrasing (play/replay) and clears old data after different setup
    3D 1.6a: better settings readability and loading patches
