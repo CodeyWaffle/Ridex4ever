@@ -158,7 +158,7 @@ jobs:
           print(line.strip())
           PY
           git add README.md
-          git commit -q -m "Update README.md [skip ci]"
+          git commit -q -m "Update README.md"
 
           git tag "3D_${VERSION}"
           git push origin main "3D_${VERSION}"
