@@ -1,0 +1,176 @@
+name: Release Ridex4ever
+
+# Hybrid release flow (single executor rule):
+# - The assistant (or the owner) ONLY pushes the new build to
+#   incoming/Ridex4ever-3D_<version>.html with a commit message containing
+#   a line like:  Notes: better phrasing (play/replay); clears old data
+# - This workflow then does everything else exactly once: replace
+#   index.html, update README, build the offline file, tag, and release.
+# - Nobody repeats those steps manually afterwards; they only verify.
+# - workflow_dispatch exists only as a manual/recovery trigger with the
+#   version and notes typed into the form (no note files needed).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "incoming/Ridex4ever-3D_*.html"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 1.6c"
+        required: true
+      change_notes:
+        description: "Change notes, semicolon-separated for bullets"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ridex4ever-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and notes
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.change_notes }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import glob, os, re, sys
+
+          event = os.environ["EVENT_NAME"]
+          if event == "workflow_dispatch":
+              version = os.environ["INPUT_VERSION"].strip()
+              notes = os.environ["INPUT_NOTES"].strip()
+          else:
+              files = sorted(glob.glob("incoming/Ridex4ever-3D_*.html"))
+              if len(files) != 1:
+                  print(f"Expected exactly one incoming build, found: {files}")
+                  sys.exit(1)
+              m = re.fullmatch(r"incoming/Ridex4ever-3D_(.+)\.html", files[0])
+              version = m.group(1)
+              notes = ""
+              for line in os.environ.get("HEAD_MESSAGE", "").splitlines():
+                  if line.strip().lower().startswith("notes:"):
+                      notes = line.split(":", 1)[1].strip()
+                      break
+              if not notes:
+                  print("Commit message must contain a 'Notes: ...' line.")
+                  sys.exit(1)
+
+          if not re.fullmatch(r"[0-9][0-9A-Za-z.]*", version):
+              print(f"Bad version: {version!r}")
+              sys.exit(1)
+          src = f"incoming/Ridex4ever-3D_{version}.html"
+          if not os.path.isfile(src):
+              print(f"Missing {src}")
+              sys.exit(1)
+          for tool in ("tools/make_offline.py", "tools/three.min.js"):
+              if not os.path.isfile(tool):
+                  print(f"Missing {tool}")
+                  sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write(f"version={version}\n")
+              f.write(f"src={src}\n")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"VERSION={version}\n")
+              # Notes are single-line by construction (commit line or form field).
+              f.write(f"NOTES={notes.replace(chr(10), ' ')}\n")
+          print(f"Version: {version}")
+          print(f"Notes: {notes}")
+          print(f"Source size: {os.path.getsize(src)} bytes")
+          PY
+
+      - name: Guard against double release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git rev-parse "3D_${VERSION}" >/dev/null 2>&1; then
+            echo "Tag 3D_${VERSION} already exists. Aborting to avoid a double release."
+            exit 1
+          fi
+          if gh release view "3D_${VERSION}" >/dev/null 2>&1; then
+            echo "Release 3D_${VERSION} already exists. Aborting."
+            exit 1
+          fi
+          echo "Tag 3D_${VERSION} is free."
+
+      - name: Build offline version (before touching the repo)
+        run: |
+          mkdir -p /tmp/offline
+          cp "incoming/Ridex4ever-3D_${VERSION}.html" "/tmp/offline/Ridex4ever-3D_${VERSION}.html"
+          cp tools/three.min.js /tmp/offline/
+          python3 - <<'PY'
+          import os, re
+          version = os.environ["VERSION"]
+          src = open("tools/make_offline.py", encoding="utf-8").read()
+          out = re.sub(
+              r"Ridex4ever-3D_[^\"']*?(_offline)?\.html",
+              lambda m: f"Ridex4ever-3D_{version}{m.group(1) or ''}.html",
+              src,
+          )
+          open("/tmp/offline/make_offline.py", "w", encoding="utf-8").write(out)
+          PY
+          cd /tmp/offline && python3 make_offline.py three.min.js
+          ls -l "Ridex4ever-3D_${VERSION}_offline.html"
+          if grep -Eq '<(script|link)[^>]*three\.min\.js' "Ridex4ever-3D_${VERSION}_offline.html"; then
+            echo "External three.min.js reference remains in offline build."
+            exit 1
+          fi
+
+      - name: Replace index.html and update README
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git rm -q index.html
+          git commit -q -m "Delete index.html [skip ci]"
+
+          cp "incoming/Ridex4ever-3D_${VERSION}.html" index.html
+          git rm -q "incoming/Ridex4ever-3D_${VERSION}.html"
+          git add index.html
+          git commit -q -m "Update index.html to Ridex4ever-3D ${VERSION} [skip ci]"
+
+          python3 - <<'PY'
+          import os
+          version = os.environ["VERSION"]
+          notes = os.environ["NOTES"].replace(";", " and").strip()
+          line = f"   3D {version}: {notes}\n"
+          text = open("README.md", encoding="utf-8").read()
+          marker = "## Version Notes:\n"
+          assert marker in text, "Version Notes marker not found in README.md"
+          assert line not in text, "Version note already present"
+          text = text.replace(marker, marker + line, 1)
+          open("README.md", "w", encoding="utf-8").write(text)
+          print(line.strip())
+          PY
+          git add README.md
+          git commit -q -m "Update README.md [skip ci]"
+
+          git tag "3D_${VERSION}"
+          git push origin main "3D_${VERSION}"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BULLETS=$(python3 -c "import os; print('\n'.join('- ' + p.strip() for p in os.environ['NOTES'].split(';') if p.strip()))")
+          gh release create "3D_${VERSION}" \
+            "/tmp/offline/Ridex4ever-3D_${VERSION}_offline.html" \
+            --title "Ridex4ever 3D ${VERSION} (Offline)" \
+            --notes "$BULLETS" \
+            --latest
+          gh release view "3D_${VERSION}"
